@@ -22,18 +22,16 @@ static void mupdf_error_callback(void* GIRARA_UNUSED(user), const char* message)
 }
 
 zathura_error_t pdf_document_open(zathura_document_t* document) {
-  zathura_error_t error = ZATHURA_ERROR_OK;
   if (document == NULL) {
-    error = ZATHURA_ERROR_INVALID_ARGUMENTS;
-    goto error_ret;
+    return ZATHURA_ERROR_INVALID_ARGUMENTS;
   }
 
   mupdf_document_t* mupdf_document = calloc(1, sizeof(mupdf_document_t));
   if (mupdf_document == NULL) {
-    error = ZATHURA_ERROR_OUT_OF_MEMORY;
-    goto error_ret;
+    return ZATHURA_ERROR_OUT_OF_MEMORY;
   }
 
+  zathura_error_t error = ZATHURA_ERROR_UNKNOWN;
   g_mutex_init(&mupdf_document->mutex);
 
   mupdf_document->ctx = fz_new_context(NULL, NULL, FZ_STORE_DEFAULT);
@@ -53,16 +51,13 @@ zathura_error_t pdf_document_open(zathura_document_t* document) {
     fz_register_document_handlers(mupdf_document->ctx);
 
     /* read user css from zathura/epub.css */
-    char* xdg_path = girara_get_xdg_path(XDG_CONFIG);
+    g_autofree char* xdg_path = girara_get_xdg_path(XDG_CONFIG);
     if (xdg_path != NULL) {
-      char* css_path  = g_build_filename(xdg_path, "zathura", "epub.css", NULL);
-      gchar* user_css = NULL;
+      g_autofree char* css_path  = g_build_filename(xdg_path, "zathura", "epub.css", NULL);
+      g_autofree gchar* user_css = NULL;
       if (g_file_get_contents(css_path, &user_css, NULL, NULL) == TRUE) {
         fz_set_user_css(mupdf_document->ctx, user_css);
-        g_free(user_css);
       }
-      g_free(css_path);
-      g_free(xdg_path);
     }
 
     mupdf_document->document = fz_open_document(mupdf_document->ctx, path);
@@ -118,8 +113,6 @@ error_free:
   }
 
   zathura_document_set_data(document, NULL);
-
-error_ret:
 
   return error;
 }

@@ -1,5 +1,5 @@
 project('zathura-pdf-mupdf', 'c',
-  version: '2026.07.18',
+  version: '2026.12.22',
   meson_version: '>=1',
   default_options: ['c_std=c23', 'warning_level=3']
 )
@@ -16,7 +16,7 @@ desktopdir = join_paths(datadir, 'applications')
 
 # required dependencies
 
-zathura = dependency('zathura', version: '>=2026.07.18')
+zathura = dependency('zathura', version: '>=2026.12.22')
 girara = dependency('girara')
 glib = dependency('glib-2.0')
 cairo = dependency('cairo')
