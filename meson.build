@@ -16,7 +16,7 @@ desktopdir = join_paths(datadir, 'applications')
 
 # required dependencies
 
-zathura = dependency('zathura', version: '>=2026.07.18')
+zathura = dependency('zathura', version: '>=2026.12.22')
 girara = dependency('girara')
 glib = dependency('glib-2.0')
 cairo = dependency('cairo')
