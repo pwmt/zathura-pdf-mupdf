@@ -32,6 +32,8 @@ zathura_error_t pdf_document_open(zathura_document_t* document) {
   }
 
   zathura_error_t error = ZATHURA_ERROR_OK;
+  fz_var(error);
+
   g_mutex_init(&mupdf_document->mutex);
 
   mupdf_document->ctx = fz_new_context(NULL, NULL, FZ_STORE_DEFAULT);
