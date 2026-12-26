@@ -25,6 +25,10 @@ girara_list_t* pdf_document_attachments_get(zathura_document_t* document, void* 
   g_mutex_lock(&mupdf_document->mutex);
   fz_try(mupdf_document->ctx) {
     pdf_document* pdf_doc = pdf_specifics(mupdf_document->ctx, mupdf_document->document);
+    /* only PDF files have attachments */
+    if (pdf_doc == NULL) {
+      break;
+    }
     pdf_filespec_params fs_params;
     int n_objects = pdf_xref_len(mupdf_document->ctx, pdf_doc);
 
@@ -73,6 +77,9 @@ zathura_error_t pdf_document_attachment_save(zathura_document_t* document, void*
   g_mutex_lock(&mupdf_document->mutex);
   fz_try(mupdf_document->ctx) {
     pdf_document* pdf_doc = pdf_specifics(mupdf_document->ctx, mupdf_document->document);
+    if (pdf_doc == NULL) {
+      fz_throw(mupdf_document->ctx, FZ_ERROR_UNSUPPORTED, "only PDF files have attachments");
+    }
     pdf_filespec_params fs_params;
     int n_objects = pdf_xref_len(mupdf_document->ctx, pdf_doc);
 
@@ -92,6 +99,7 @@ zathura_error_t pdf_document_attachment_save(zathura_document_t* document, void*
     }
   }
   fz_catch(mupdf_document->ctx) {
+    fz_report_error(mupdf_document->ctx);
     g_mutex_unlock(&mupdf_document->mutex);
     return ZATHURA_ERROR_UNKNOWN;
   }
