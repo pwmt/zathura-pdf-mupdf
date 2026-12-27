@@ -21,27 +21,21 @@ static void mupdf_error_callback(void* GIRARA_UNUSED(user), const char* message)
   girara_error("mupdf: %s", message);
 }
 
-static void mupdf_lock(void* user, int lock) {
-  GMutex* locks = user;
+/* mupdf needs locks because pages are drawn with a context of their own */
+static GMutex locks[FZ_LOCK_MAX];
+static _Thread_local bool held[FZ_LOCK_MAX];
+
+static void mupdf_lock(void* GIRARA_UNUSED(user), int lock) {
   g_mutex_lock(&locks[lock]);
+  held[lock] = true;
 }
 
-static void mupdf_unlock(void* user, int lock) {
-  GMutex* locks = user;
-  g_mutex_unlock(&locks[lock]);
-}
-
-/* free everything of a document, also if it was only opened in part */
-static void mupdf_document_free(mupdf_document_t* mupdf_document) {
-  if (mupdf_document->ctx != NULL) {
-    fz_drop_document(mupdf_document->ctx, mupdf_document->document);
-    fz_drop_context(mupdf_document->ctx);
+static void mupdf_unlock(void* GIRARA_UNUSED(user), int lock) {
+  /* after an error mupdf can unlock a lock that this thread does not hold */
+  if (held[lock] == true) {
+    held[lock] = false;
+    g_mutex_unlock(&locks[lock]);
   }
-  for (int i = 0; i < FZ_LOCK_MAX; ++i) {
-    g_mutex_clear(&mupdf_document->locks[i]);
-  }
-  g_mutex_clear(&mupdf_document->mutex);
-  free(mupdf_document);
 }
 
 zathura_error_t pdf_document_open(zathura_document_t* document) {
@@ -59,12 +53,9 @@ zathura_error_t pdf_document_open(zathura_document_t* document) {
 
   g_mutex_init(&mupdf_document->mutex);
 
-  for (int i = 0; i < FZ_LOCK_MAX; ++i) {
-    g_mutex_init(&mupdf_document->locks[i]);
-  }
-  const fz_locks_context locks = {.user = mupdf_document->locks, .lock = mupdf_lock, .unlock = mupdf_unlock};
+  const fz_locks_context locks_context = {.lock = mupdf_lock, .unlock = mupdf_unlock};
 
-  mupdf_document->ctx = fz_new_context(NULL, &locks, FZ_STORE_DEFAULT);
+  mupdf_document->ctx = fz_new_context(NULL, &locks_context, FZ_STORE_DEFAULT);
   if (mupdf_document->ctx == NULL) {
     error = ZATHURA_ERROR_UNKNOWN;
     goto error_free;
@@ -130,7 +121,18 @@ zathura_error_t pdf_document_open(zathura_document_t* document) {
 
 error_free:
 
-  mupdf_document_free(mupdf_document);
+  if (mupdf_document != NULL) {
+    g_mutex_clear(&mupdf_document->mutex);
+    if (mupdf_document->document != NULL) {
+      fz_drop_document(mupdf_document->ctx, mupdf_document->document);
+    }
+    if (mupdf_document->ctx != NULL) {
+      fz_drop_context(mupdf_document->ctx);
+    }
+
+    free(mupdf_document);
+  }
+
   zathura_document_set_data(document, NULL);
 
   return error;
@@ -143,7 +145,15 @@ zathura_error_t pdf_document_free(zathura_document_t* document, void* data) {
     return ZATHURA_ERROR_INVALID_ARGUMENTS;
   }
 
-  mupdf_document_free(mupdf_document);
+  g_mutex_lock(&mupdf_document->mutex);
+
+  fz_drop_document(mupdf_document->ctx, mupdf_document->document);
+  fz_drop_context(mupdf_document->ctx);
+
+  g_mutex_unlock(&mupdf_document->mutex);
+  g_mutex_clear(&mupdf_document->mutex);
+
+  free(mupdf_document);
   zathura_document_set_data(document, NULL);
 
   return ZATHURA_ERROR_OK;
