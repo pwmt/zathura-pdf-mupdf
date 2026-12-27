@@ -2,6 +2,7 @@
 
 #include <glib/gstdio.h>
 #include <cairo.h>
+#include <unistd.h>
 
 #include "plugin.h"
 #include "zathura-stubs.h"
@@ -332,6 +333,86 @@ static void test_save_over_opened_file(fixture_t* fixture, gconstpointer UNUSED_
   close_document(&reopened);
 }
 
+static void add_note(opened_t* opened) {
+  zathura_annotation_t note = {.type = ZATHURA_ANNOTATION_TEXT, .rect = {50, 60, 70, 80}, .contents = "note"};
+  g_assert_cmpint(pdf_page_annotation_add(opened->page, opened->page->data, &note), ==, ZATHURA_ERROR_OK);
+}
+
+/* the open document cannot see what was appended to the copy, but must not need it */
+static void test_edit_between_saves(fixture_t* fixture, gconstpointer UNUSED_data) {
+  (void)UNUSED_data;
+  opened_t opened = open_document(fixture->file);
+  add_highlight(&opened, first_word_box(&opened, 5), "first");
+  g_assert_cmpint(pdf_document_save_as(opened.document, opened.document->data, fixture->file), ==, ZATHURA_ERROR_OK);
+  const int yellow = count_yellow(&opened);
+  g_assert_cmpint(yellow, >, 0);
+
+  g_assert_cmpint(pdf_page_annotation_set_contents(opened.page, opened.page->data, 0, "changed"), ==, ZATHURA_ERROR_OK);
+  add_note(&opened);
+  g_assert_cmpint(pdf_document_save_as(opened.document, opened.document->data, fixture->file), ==, ZATHURA_ERROR_OK);
+  g_assert_cmpint(count_yellow(&opened), >=, yellow);
+  close_document(&opened);
+
+  opened_t reopened             = open_document(fixture->file);
+  g_autoptr(girara_list_t) list = annotations(&reopened);
+  g_assert_cmpuint(girara_list_size(list), ==, 2);
+  g_assert_cmpstr(((zathura_annotation_t*)girara_list_nth(list, 0))->contents, ==, "changed");
+  g_assert_cmpint(count_yellow(&reopened), >=, yellow);
+  close_document(&reopened);
+}
+
+static void test_save_through_symlink(fixture_t* fixture, gconstpointer UNUSED_data) {
+  (void)UNUSED_data;
+  g_autofree char* link = g_build_filename(fixture->dir, "link.pdf", NULL);
+  g_assert_cmpint(symlink(fixture->file, link), ==, 0);
+
+  opened_t opened = open_document(fixture->file);
+  add_note(&opened);
+  g_assert_cmpint(pdf_document_save_as(opened.document, opened.document->data, link), ==, ZATHURA_ERROR_OK);
+  g_assert_cmpint(pdf_document_save_as(opened.document, opened.document->data, link), ==, ZATHURA_ERROR_OK);
+  close_document(&opened);
+
+  g_assert_true(g_file_test(link, G_FILE_TEST_IS_SYMLINK));
+  opened_t reopened             = open_document(fixture->file);
+  g_autoptr(girara_list_t) list = pdf_page_annotations_get(reopened.page, reopened.page->data, NULL);
+  g_assert_cmpuint(girara_list_size(list), ==, 1);
+  close_document(&reopened);
+}
+
+static void test_save_over_changed_file(fixture_t* fixture, gconstpointer UNUSED_data) {
+  (void)UNUSED_data;
+  opened_t opened = open_document(fixture->file);
+  add_note(&opened);
+
+  /* rewritten in place by someone else: it must be left alone */
+  FILE* file = g_fopen(fixture->file, "ab");
+  g_assert_nonnull(file);
+  fputs("%changed\n", file);
+  fclose(file);
+  g_autofree char* before = NULL;
+  gsize before_length     = 0;
+  g_assert_true(g_file_get_contents(fixture->file, &before, &before_length, NULL));
+  g_assert_cmpint(pdf_document_save_as(opened.document, opened.document->data, fixture->file), !=, ZATHURA_ERROR_OK);
+  g_autofree char* after = NULL;
+  gsize after_length     = 0;
+  g_assert_true(g_file_get_contents(fixture->file, &after, &after_length, NULL));
+  g_assert_cmpmem(after, after_length, before, before_length);
+  close_document(&opened);
+}
+
+static void test_save_over_protected_file(fixture_t* fixture, gconstpointer UNUSED_data) {
+  (void)UNUSED_data;
+  if (geteuid() == 0) {
+    g_test_skip("root can write protected files");
+    return;
+  }
+  opened_t opened = open_document(fixture->file);
+  add_note(&opened);
+  g_assert_cmpint(g_chmod(fixture->file, 0400), ==, 0);
+  g_assert_cmpint(pdf_document_save_as(opened.document, opened.document->data, fixture->file), !=, ZATHURA_ERROR_OK);
+  close_document(&opened);
+}
+
 static void test_not_a_pdf(fixture_t* fixture, gconstpointer UNUSED_data) {
   (void)UNUSED_data;
   g_autofree char* svg = g_build_filename(fixture->dir, "image.svg", NULL);
@@ -364,6 +445,10 @@ int main(int argc, char* argv[]) {
   ADD("/annotations/set_contents_and_delete", test_set_contents_and_delete);
   ADD("/annotations/save_to_new_file", test_save_to_new_file);
   ADD("/annotations/save_over_opened_file", test_save_over_opened_file);
+  ADD("/annotations/edit_between_saves", test_edit_between_saves);
+  ADD("/annotations/save_through_symlink", test_save_through_symlink);
+  ADD("/annotations/save_over_changed_file", test_save_over_changed_file);
+  ADD("/annotations/save_over_protected_file", test_save_over_protected_file);
   ADD("/annotations/not_a_pdf", test_not_a_pdf);
   return g_test_run();
 }
