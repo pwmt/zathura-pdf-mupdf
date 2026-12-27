@@ -107,15 +107,17 @@ cairo_surface_t* pdf_page_image_get_cairo(zathura_page_t* page, void* data, zath
 
     /* masks have no colorspace and one component */
     if (fz_pixmap_colorspace(ctx, pixmap) != NULL) {
-      fz_pixmap* rgb = fz_convert_pixmap(ctx, pixmap, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 0);
+      fz_pixmap* rgb = fz_convert_pixmap(ctx, pixmap, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 1);
       fz_drop_pixmap(ctx, pixmap);
       pixmap = rgb;
     }
 
     const int width  = fz_pixmap_width(ctx, pixmap);
     const int height = fz_pixmap_height(ctx, pixmap);
+    const int n      = fz_pixmap_components(ctx, pixmap);
 
-    surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+    /* only images with transparency have four components */
+    surface = cairo_image_surface_create(n == 4 ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24, width, height);
     if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
       fz_throw(ctx, FZ_ERROR_LIMIT, "image is too large");
     }
@@ -123,7 +125,6 @@ cairo_surface_t* pdf_page_image_get_cairo(zathura_page_t* page, void* data, zath
     unsigned char* surface_data  = cairo_image_surface_get_data(surface);
     const int rowstride          = cairo_image_surface_get_stride(surface);
     const int stride             = fz_pixmap_stride(ctx, pixmap);
-    const int n                  = fz_pixmap_components(ctx, pixmap);
     const unsigned char* samples = fz_pixmap_samples(ctx, pixmap);
 
     for (int y = 0; y < height; y++) {
@@ -133,6 +134,7 @@ cairo_surface_t* pdf_page_image_get_cairo(zathura_page_t* page, void* data, zath
         p[0] = n >= 3 ? s[2] : s[0];
         p[1] = n >= 3 ? s[1] : s[0];
         p[2] = s[0];
+        p[3] = n == 4 ? s[3] : 255;
       }
     }
     cairo_surface_mark_dirty(surface);
