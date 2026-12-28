@@ -8,3 +8,13 @@ option('pdf',
   value: 'auto',
   description: 'PDF support which bring conflict with zathura-pdf-poppler'
 )
+option('tests-x11',
+  type: 'feature',
+  value: 'auto',
+  description: 'run tests with xvfb-run'
+)
+option('tests-wayland',
+  type: 'feature',
+  value: 'auto',
+  description: 'run tests with weston'
+)
