@@ -100,3 +100,4 @@ pdf = shared_module('pdf-mupdf',
 )
 
 subdir('data')
+subdir('tests')
