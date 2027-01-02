@@ -21,6 +21,23 @@ static void mupdf_error_callback(void* GIRARA_UNUSED(user), const char* message)
   girara_error("mupdf: %s", message);
 }
 
+/* mupdf needs locks because pages are drawn with a context of their own */
+static GMutex locks[FZ_LOCK_MAX];
+static _Thread_local bool held[FZ_LOCK_MAX];
+
+static void mupdf_lock(void* GIRARA_UNUSED(user), int lock) {
+  g_mutex_lock(&locks[lock]);
+  held[lock] = true;
+}
+
+static void mupdf_unlock(void* GIRARA_UNUSED(user), int lock) {
+  /* workaround for a mupdf bug that unlocks twice after an error in builds with LTO */
+  if (held[lock] == true) {
+    held[lock] = false;
+    g_mutex_unlock(&locks[lock]);
+  }
+}
+
 zathura_error_t pdf_document_open(zathura_document_t* document) {
   if (document == NULL) {
     return ZATHURA_ERROR_INVALID_ARGUMENTS;
@@ -36,7 +53,9 @@ zathura_error_t pdf_document_open(zathura_document_t* document) {
 
   g_mutex_init(&mupdf_document->mutex);
 
-  mupdf_document->ctx = fz_new_context(NULL, NULL, FZ_STORE_DEFAULT);
+  const fz_locks_context locks_context = {.lock = mupdf_lock, .unlock = mupdf_unlock};
+
+  mupdf_document->ctx = fz_new_context(NULL, &locks_context, FZ_STORE_DEFAULT);
   if (mupdf_document->ctx == NULL) {
     error = ZATHURA_ERROR_UNKNOWN;
     goto error_free;
@@ -149,9 +168,14 @@ zathura_error_t pdf_document_save_as(zathura_document_t* document, void* data, c
 
   g_mutex_lock(&mupdf_document->mutex);
   fz_try(mupdf_document->ctx) {
-    pdf_save_document(mupdf_document->ctx, (pdf_document*)mupdf_document->document, path, NULL);
+    pdf_document* pdf_doc = pdf_specifics(mupdf_document->ctx, mupdf_document->document);
+    if (pdf_doc == NULL) {
+      fz_throw(mupdf_document->ctx, FZ_ERROR_UNSUPPORTED, "only PDF files can be saved");
+    }
+    pdf_save_document(mupdf_document->ctx, pdf_doc, path, NULL);
   }
   fz_catch(mupdf_document->ctx) {
+    fz_report_error(mupdf_document->ctx);
     g_mutex_unlock(&mupdf_document->mutex);
     return ZATHURA_ERROR_UNKNOWN;
   }

@@ -93,7 +93,7 @@ zathura_error_t pdf_page_get_label(zathura_page_t* page, void* data, char** labe
   }
   mupdf_document_t* mupdf_document = zathura_document_get_data(document);
 
-  char buf[16];
+  char buf[256];
 
   g_mutex_lock(&mupdf_document->mutex);
   fz_try(mupdf_page->ctx) {

@@ -4,52 +4,55 @@
 
 #include "plugin.h"
 
-static zathura_error_t pdf_page_render_to_buffer(mupdf_document_t* mupdf_document, mupdf_page_t* mupdf_page,
-                                                 unsigned char* image, int GIRARA_UNUSED(rowstride),
-                                                 int GIRARA_UNUSED(components), unsigned int page_width,
-                                                 unsigned int page_height, double scalex, double scaley) {
-  if (mupdf_document == NULL || mupdf_document->ctx == NULL || mupdf_page == NULL || mupdf_page->page == NULL ||
-      image == NULL) {
-    return ZATHURA_ERROR_UNKNOWN;
+/* reading the page needs the document, drawing the list does not */
+static fz_display_list* record_page(mupdf_page_t* mupdf_page, fz_rect area, fz_matrix scale) {
+  fz_context* ctx               = mupdf_page->ctx;
+  fz_display_list* display_list = NULL;
+  fz_device* device             = NULL;
+
+  fz_var(display_list);
+  fz_var(device);
+  fz_try(ctx) {
+    display_list = fz_new_display_list(ctx, area);
+    device       = fz_new_list_device(ctx, display_list);
+    fz_run_page(ctx, mupdf_page->page, device, scale, NULL);
+    fz_close_device(ctx, device);
   }
-
-  g_mutex_lock(&mupdf_document->mutex);
-
-  fz_display_list* display_list = fz_new_display_list(mupdf_page->ctx, (fz_rect){.x1 = page_width, .y1 = page_height});
-  fz_device* device             = fz_new_list_device(mupdf_page->ctx, display_list);
-
-  fz_try(mupdf_document->ctx) {
-    fz_matrix m;
-    m = fz_scale(scalex, scaley);
-    fz_run_page(mupdf_document->ctx, mupdf_page->page, device, m, NULL);
+  fz_always(ctx) {
+    fz_drop_device(ctx, device);
   }
-  fz_always(mupdf_document->ctx) {
-    fz_close_device(mupdf_page->ctx, device);
-    fz_drop_device(mupdf_page->ctx, device);
+  fz_catch(ctx) {
+    fz_report_error(ctx);
+    fz_drop_display_list(ctx, display_list);
+    return NULL;
   }
-  fz_catch(mupdf_document->ctx) {
-    fz_drop_display_list(mupdf_page->ctx, display_list);
-    g_mutex_unlock(&mupdf_document->mutex);
-    return ZATHURA_ERROR_UNKNOWN;
+  return display_list;
+}
+
+static bool draw_list(fz_context* ctx, fz_display_list* display_list, unsigned char* image, fz_rect area) {
+  fz_pixmap* pixmap = NULL;
+  fz_device* device = NULL;
+  bool drawn        = true;
+
+  fz_var(pixmap);
+  fz_var(device);
+  fz_var(drawn);
+  fz_try(ctx) {
+    pixmap = fz_new_pixmap_with_bbox_and_data(ctx, fz_device_bgr(ctx), fz_irect_from_rect(area), NULL, 1, image);
+    fz_clear_pixmap_with_value(ctx, pixmap, 0xFF);
+    device = fz_new_draw_device(ctx, fz_identity, pixmap);
+    fz_run_display_list(ctx, display_list, device, fz_identity, area, NULL);
+    fz_close_device(ctx, device);
   }
-
-  fz_colorspace* colorspace = fz_device_bgr(mupdf_document->ctx);
-  /* TODO: What are separations used for? */
-  fz_pixmap* pixmap = fz_new_pixmap_with_bbox_and_data(mupdf_page->ctx, colorspace,
-                                                       (fz_irect){.x1 = page_width, .y1 = page_height}, NULL, 1, image);
-  fz_clear_pixmap_with_value(mupdf_page->ctx, pixmap, 0xFF);
-
-  device = fz_new_draw_device(mupdf_page->ctx, fz_identity, pixmap);
-  fz_run_display_list(mupdf_page->ctx, display_list, device, fz_identity,
-                      (fz_rect){.x1 = page_width, .y1 = page_height}, NULL);
-  fz_close_device(mupdf_page->ctx, device);
-  fz_drop_device(mupdf_page->ctx, device);
-
-  fz_drop_pixmap(mupdf_page->ctx, pixmap);
-  fz_drop_display_list(mupdf_page->ctx, display_list);
-
-  g_mutex_unlock(&mupdf_document->mutex);
-  return ZATHURA_ERROR_OK;
+  fz_always(ctx) {
+    fz_drop_device(ctx, device);
+    fz_drop_pixmap(ctx, pixmap);
+  }
+  fz_catch(ctx) {
+    fz_report_error(ctx);
+    drawn = false;
+  }
+  return drawn;
 }
 
 zathura_error_t pdf_page_render_cairo(zathura_page_t* page, void* data, cairo_t* cairo, bool GIRARA_UNUSED(printing)) {
@@ -73,14 +76,25 @@ zathura_error_t pdf_page_render_cairo(zathura_page_t* page, void* data, cairo_t*
   unsigned int page_width  = cairo_image_surface_get_width(surface);
   unsigned int page_height = cairo_image_surface_get_height(surface);
 
-  double scalex = ((double)page_width) / zathura_page_get_width(page);
-  double scaley = ((double)page_height) / zathura_page_get_height(page);
-
-  int rowstride        = cairo_image_surface_get_stride(surface);
-  unsigned char* image = cairo_image_surface_get_data(surface);
-
+  const fz_matrix scale =
+      fz_scale(page_width / zathura_page_get_width(page), page_height / zathura_page_get_height(page));
+  const fz_rect area               = {.x1 = page_width, .y1 = page_height};
   mupdf_document_t* mupdf_document = zathura_document_get_data(document);
 
-  return pdf_page_render_to_buffer(mupdf_document, mupdf_page, image, rowstride, 4, page_width, page_height, scalex,
-                                   scaley);
+  /* a context of its own allows other functions to use the document while the page is drawn */
+  g_mutex_lock(&mupdf_document->mutex);
+  fz_display_list* display_list = record_page(mupdf_page, area, scale);
+  fz_context* ctx               = display_list != NULL ? fz_clone_context(mupdf_document->ctx) : NULL;
+  if (ctx == NULL) {
+    fz_drop_display_list(mupdf_document->ctx, display_list);
+    g_mutex_unlock(&mupdf_document->mutex);
+    return ZATHURA_ERROR_UNKNOWN;
+  }
+  g_mutex_unlock(&mupdf_document->mutex);
+
+  const bool drawn = draw_list(ctx, display_list, cairo_image_surface_get_data(surface), area);
+  fz_drop_display_list(ctx, display_list);
+  fz_drop_context(ctx);
+
+  return drawn == true ? ZATHURA_ERROR_OK : ZATHURA_ERROR_UNKNOWN;
 }

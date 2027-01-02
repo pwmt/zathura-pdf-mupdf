@@ -3,7 +3,7 @@
 #include <glib.h>
 
 #include "plugin.h"
-#include "math.h"
+#include "utils.h"
 
 girara_list_t* pdf_page_links_get(zathura_page_t* page, void* data, zathura_error_t* error) {
   if (page == NULL) {
@@ -31,7 +31,20 @@ girara_list_t* pdf_page_links_get(zathura_page_t* page, void* data, zathura_erro
 
   g_mutex_lock(&mupdf_document->mutex);
 
-  fz_link* link_head = fz_load_links(mupdf_document->ctx, mupdf_page->page);
+  fz_link* link_head = NULL;
+  fz_var(link_head);
+  fz_try(mupdf_document->ctx) {
+    link_head = fz_load_links(mupdf_document->ctx, mupdf_page->page);
+  }
+  fz_catch(mupdf_document->ctx) {
+    fz_report_error(mupdf_document->ctx);
+    g_mutex_unlock(&mupdf_document->mutex);
+    if (error != NULL) {
+      *error = ZATHURA_ERROR_UNKNOWN;
+    }
+    goto error_free;
+  }
+
   for (fz_link* link = link_head; link != NULL; link = link->next) {
     /* extract position */
     zathura_rectangle_t position;
@@ -40,33 +53,11 @@ girara_list_t* pdf_page_links_get(zathura_page_t* page, void* data, zathura_erro
     position.y1 = link->rect.y0;
     position.y2 = link->rect.y1;
 
-    zathura_link_type_t type     = ZATHURA_LINK_INVALID;
-    zathura_link_target_t target = {ZATHURA_LINK_DESTINATION_UNKNOWN, NULL, 0, -1, -1, -1, -1, 0};
-
-    if (fz_is_external_link(mupdf_document->ctx, link->uri) == 1) {
-      if (strstr(link->uri, "file://") == link->uri) {
-        type         = ZATHURA_LINK_GOTO_REMOTE;
-        target.value = link->uri;
-      } else {
-        type         = ZATHURA_LINK_URI;
-        target.value = link->uri;
-      }
-    } else {
-      float x = 0;
-      float y = 0;
-
-      fz_location location = fz_resolve_link(mupdf_document->ctx, mupdf_document->document, link->uri, &x, &y);
-
-      type                    = ZATHURA_LINK_GOTO_DEST;
-      target.destination_type = ZATHURA_LINK_DESTINATION_XYZ;
-      target.page_number      = fz_page_number_from_location(mupdf_document->ctx, mupdf_document->document, location);
-      if (!isnan(x)) {
-        target.left = x;
-      }
-      if (!isnan(y)) {
-        target.top = y;
-      }
-      target.zoom = 0.0;
+    /* skip links to missing pages */
+    zathura_link_target_t target   = {ZATHURA_LINK_DESTINATION_UNKNOWN, NULL, 0, -1, -1, -1, -1, 0};
+    const zathura_link_type_t type = mupdf_link_get_target(mupdf_document, link->uri, &target);
+    if (type == ZATHURA_LINK_INVALID) {
+      continue;
     }
 
     zathura_link_t* zathura_link = zathura_link_new(type, position, target);

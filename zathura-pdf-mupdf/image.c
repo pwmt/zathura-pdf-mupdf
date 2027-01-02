@@ -95,65 +95,63 @@ cairo_surface_t* pdf_page_image_get_cairo(zathura_page_t* page, void* data, zath
   }
   mupdf_document_t* mupdf_document = zathura_document_get_data(document);
 
-  fz_image* mupdf_image = image->data;
-
+  fz_context* ctx          = mupdf_page->ctx;
   fz_pixmap* pixmap        = NULL;
   cairo_surface_t* surface = NULL;
 
   g_mutex_lock(&mupdf_document->mutex);
-  pixmap = fz_get_pixmap_from_image(mupdf_page->ctx, mupdf_image, NULL, NULL, 0, 0);
-  if (pixmap == NULL) {
-    goto error_free;
-  }
+  fz_var(pixmap);
+  fz_var(surface);
+  fz_try(ctx) {
+    pixmap = fz_get_pixmap_from_image(ctx, image->data, NULL, NULL, 0, 0);
 
-  const int width  = fz_pixmap_width(mupdf_page->ctx, pixmap);
-  const int height = fz_pixmap_height(mupdf_page->ctx, pixmap);
+    /* masks have no colorspace and one component */
+    if (fz_pixmap_colorspace(ctx, pixmap) != NULL) {
+      fz_pixmap* rgb = fz_convert_pixmap(ctx, pixmap, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 1);
+      fz_drop_pixmap(ctx, pixmap);
+      pixmap = rgb;
+    }
 
-  surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
-  if (surface == NULL || cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
-    goto error_free;
-  }
+    const int width  = fz_pixmap_width(ctx, pixmap);
+    const int height = fz_pixmap_height(ctx, pixmap);
+    const int n      = fz_pixmap_components(ctx, pixmap);
 
-  unsigned char* surface_data = cairo_image_surface_get_data(surface);
-  int rowstride               = cairo_image_surface_get_stride(surface);
+    /* only images with transparency have four components */
+    surface = cairo_image_surface_create(n == 4 ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24, width, height);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+      fz_throw(ctx, FZ_ERROR_LIMIT, "image is too large");
+    }
 
-  unsigned char* s = fz_pixmap_samples(mupdf_page->ctx, pixmap);
-  unsigned int n   = fz_pixmap_components(mupdf_page->ctx, pixmap);
+    unsigned char* surface_data  = cairo_image_surface_get_data(surface);
+    const int rowstride          = cairo_image_surface_get_stride(surface);
+    const int stride             = fz_pixmap_stride(ctx, pixmap);
+    const unsigned char* samples = fz_pixmap_samples(ctx, pixmap);
 
-  for (int y = 0; y < height; y++) {
-    for (int x = 0; x < width; x++) {
-      guchar* p = surface_data + y * rowstride + x * 4;
-
-      // RGB
-      if (n == 3) {
-        p[0] = s[2];
-        p[1] = s[1];
+    for (int y = 0; y < height; y++) {
+      const unsigned char* s = samples + (size_t)y * stride;
+      unsigned char* p       = surface_data + (size_t)y * rowstride;
+      for (int x = 0; x < width; x++, s += n, p += 4) {
+        p[0] = n >= 3 ? s[2] : s[0];
+        p[1] = n >= 3 ? s[1] : s[0];
         p[2] = s[0];
-        // Gray-scale or mask
-      } else {
-        p[0] = s[0];
-        p[1] = s[0];
-        p[2] = s[0];
+        p[3] = n == 4 ? s[3] : 255;
       }
-      s += n;
+    }
+    cairo_surface_mark_dirty(surface);
+  }
+  fz_always(ctx) {
+    fz_drop_pixmap(ctx, pixmap);
+  }
+  fz_catch(ctx) {
+    fz_report_error(ctx);
+    g_clear_pointer(&surface, cairo_surface_destroy);
+    if (error != NULL) {
+      *error = ZATHURA_ERROR_UNKNOWN;
     }
   }
-
-  fz_drop_pixmap(mupdf_page->ctx, pixmap);
   g_mutex_unlock(&mupdf_document->mutex);
 
   return surface;
-
-error_free:
-  g_mutex_unlock(&mupdf_document->mutex);
-
-  if (pixmap != NULL) {
-    fz_drop_pixmap(mupdf_page->ctx, pixmap);
-  }
-
-  if (surface != NULL) {
-    cairo_surface_destroy(surface);
-  }
 
 error_ret:
 
