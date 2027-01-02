@@ -31,7 +31,7 @@ static void mupdf_lock(void* GIRARA_UNUSED(user), int lock) {
 }
 
 static void mupdf_unlock(void* GIRARA_UNUSED(user), int lock) {
-  /* after an error mupdf can unlock a lock that this thread does not hold */
+  /* workaround for a mupdf bug that unlocks twice after an error in builds with LTO */
   if (held[lock] == true) {
     held[lock] = false;
     g_mutex_unlock(&locks[lock]);
